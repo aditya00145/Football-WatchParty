@@ -181,105 +181,68 @@ x.fillStyle='#ffffffaa';x.font='16px sans-serif';x.fillText('Test video, not a r
 requestAnimationFrame(d)})()}
 $('#stv').onclick=()=>{S.stream='test:match';frame('test:match');if(g){g.presence({stream:'test:match'});g.emit('stream',{u:'test:match'})}};
 function empty(){emEl.innerHTML='<div style="position:relative">'+sk('ball',150,'position:static')+'<h2 style="color:#e5b93c;font-size:34px">Waiting for kick-off</h2><p>'+(S.host?'Paste a stream link below.':'The host hasn’t picked a stream yet.')+'</p></div>'}
-async function loadPeerJS(){if(window.Peer)return true;return new Promise(res=>{const s=document.createElement('script');s.src='https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js';s.crossOrigin='anonymous';s.onload=()=>res(!!window.Peer);s.onerror=()=>res(false);document.head.append(s)})}
-async function peerRoom(code,isHost){
-const ok=await loadPeerJS();if(!ok)return null;
-const hostId='lagrada-v1-'+code.toUpperCase()+'-host';
-const peer=new Peer(isHost?hostId:undefined,{debug:0,config:ICE});
-const evs={},peerCbs=[],roster=new Map(),conns=new Map();
-let myId='',myPres={},hostConn=null,closed=false,retryTimer=null,lastSnap=[];
+async function loadMQTT(){if(window.mqtt)return true;return new Promise(res=>{const s=document.createElement('script');s.src='https://unpkg.com/mqtt@5.10.3/dist/mqtt.min.js';s.crossOrigin='anonymous';s.onload=()=>res(!!window.mqtt);s.onerror=()=>res(false);document.head.append(s)})}
+const BROKERS=['wss://broker.emqx.io:8084/mqtt','wss://broker.hivemq.com:8884/mqtt'];
+async function wsRoom(code,isHost){
+const ok=await loadMQTT();if(!ok)return null;
+const myId='p_'+Math.random().toString(36).slice(2,10)+Date.now().toString(36).slice(-4);
+const base='lagrada/v2/'+code.toUpperCase();
+const evs={},peerCbs=[],roster=new Map(),seen=new Map();
+let myPres={},closed=false,client=null,hb=null,gc=null;
 const emitLocal=(ev,m)=>{(evs[ev]||[]).forEach(fn=>{try{fn(m)}catch(e){}})};
 const buildList=()=>Array.from(roster.entries()).map(([id,pr])=>({peer:id,kind:'viewer',isMe:id===myId,sameTab:id===myId,presence:pr}));
-const notifyPeers=(joined=[],left=[])=>{const list=buildList();lastSnap=list;peerCbs.forEach(fn=>{try{fn({peers:list,joined,left})}catch(e){}})};
-const relayAll=(msg,exclude)=>{conns.forEach((c,id)=>{if(id!==exclude&&c.open)try{c.send(msg)}catch(e){}})};
-const sendTo=(id,msg)=>{const c=conns.get(id);if(c&&c.open)try{c.send(msg)}catch(e){}};
-const handleMsg=(from,m)=>{
-if(!m||!m.t)return;
-if(m.t==='pres'){
-const prev=roster.has(from),pr=Object.assign({},roster.get(from)||{},m.p||{});
-roster.set(from,pr);
-if(isHost)relayAll({t:'pres',from,p:pr},from);
-notifyPeers(prev?[]:[{peer:from,kind:'viewer',isMe:false,sameTab:false,presence:pr}],[]);
-}else if(m.t==='snap'&&!isHost){
-const oldIds=new Set(roster.keys()),newIds=new Set(Object.keys(m.r||{}));
-roster.clear();
-Object.entries(m.r||{}).forEach(([id,pr])=>roster.set(id,pr));
-const joined=[],left=[];
-newIds.forEach(id=>{if(!oldIds.has(id))joined.push({peer:id,kind:'viewer',isMe:id===myId,sameTab:id===myId,presence:roster.get(id)})});
-oldIds.forEach(id=>{if(!newIds.has(id))left.push({peer:id,kind:'viewer',isMe:false,sameTab:false,presence:{}})});
-notifyPeers(joined,left);
-}else if(m.t==='left'&&!isHost){
-const pr=roster.get(m.id)||{};roster.delete(m.id);
-notifyPeers([],[{peer:m.id,kind:'viewer',isMe:false,sameTab:false,presence:pr}]);
-}else if(m.t==='ev'){
-if(isHost){
-if(m.ev==='sig'&&m.data&&m.data.to){
-if(m.data.to===myId)emitLocal('sig',{data:m.data,peer:from,isMe:false,sameTab:false});
-else sendTo(m.data.to,{t:'ev',from,ev:'sig',data:m.data});
-}else{
-relayAll({t:'ev',from,ev:m.ev,data:m.data},from);
-emitLocal(m.ev,{data:m.data,peer:from,isMe:false,sameTab:false});
-}
-}else{
-emitLocal(m.ev,{data:m.data,peer:m.from||from,isMe:(m.from||from)===myId,sameTab:(m.from||from)===myId});
-}}};
-const bindHostConn=c=>{
-conns.set(c.peer,c);
-c.on('open',()=>{if(closed)return;try{c.send({t:'snap',r:Object.fromEntries(roster)});if(S.stream)c.send({t:'ev',from:myId,ev:'stream',data:{u:S.stream}})}catch(e){}if(S.screen)setTimeout(()=>callScr(c.peer),300)});
-c.on('data',d=>handleMsg(c.peer,d));
-c.on('close',()=>{conns.delete(c.peer);const pr=roster.get(c.peer);roster.delete(c.peer);relayAll({t:'left',id:c.peer});notifyPeers([],[{peer:c.peer,kind:'viewer',isMe:false,sameTab:false,presence:pr||{}}])});
-c.on('error',()=>{});
-};
-let connBusy=false;
-const scheduleRetry=()=>{if(closed||isHost||retryTimer)return;retryTimer=setTimeout(()=>{retryTimer=null;connectHost()},3500)};
-const connectHost=()=>{
-if(closed||isHost||connBusy||(hostConn&&hostConn.open))return;
-if(hostConn){try{hostConn.close()}catch(e){}hostConn=null}
-connBusy=true;
-const c=peer.connect(hostId,{reliable:true,serialization:'json'});hostConn=c;
-const waitTo=setTimeout(()=>{if(!c.open&&!closed){connBusy=false;try{c.close()}catch(e){}hostConn=null;scheduleRetry()}},7000);
-c.on('open',()=>{clearTimeout(waitTo);connBusy=false;if(retryTimer){clearTimeout(retryTimer);retryTimer=null}if(closed)return;if(nfTimer){clearTimeout(nfTimer);nfTimer=null}$('#nf').classList.remove('on');try{c.send({t:'pres',p:myPres})}catch(e){}});
-c.on('data',d=>handleMsg(hostId,d));
-c.on('close',()=>{clearTimeout(waitTo);connBusy=false;hostConn=null;scheduleRetry()});
-c.on('error',()=>{clearTimeout(waitTo);connBusy=false;hostConn=null;scheduleRetry()});
-};
-let opened=false;
-await new Promise((res,rej)=>{
-const to=setTimeout(()=>{if(!opened)rej(new Error('timeout'))},12000);
-peer.on('open',id=>{opened=true;clearTimeout(to);myId=id;res()});
-peer.on('error',err=>{
-if(!opened){
-if(isHost||err.type==='network'||err.type==='server-error'||err.type==='socket-error'){clearTimeout(to);rej(err)}
-return;
-}
-if(err.type==='peer-unavailable'&&!isHost){connBusy=false;hostConn=null;scheduleRetry()}
+const notifyPeers=(joined=[],left=[])=>{const list=buildList();peerCbs.forEach(fn=>{try{fn({peers:list,joined,left})}catch(e){}})};
+const pub=(t,obj)=>{if(client&&client.connected)try{client.publish(t,JSON.stringify(obj),{qos:0})}catch(e){}};
+const sendPres=()=>pub(base+'/pres/'+myId,{p:myPres,ts:Date.now()});
+const connectBroker=url=>new Promise((res,rej)=>{
+const c=window.mqtt.connect(url,{clientId:myId,clean:true,reconnectPeriod:2500,connectTimeout:7000,keepalive:25,will:{topic:base+'/left',payload:JSON.stringify({id:myId}),qos:0,retain:false}});
+let done=false;
+const fail=()=>{if(done)return;done=true;try{c.end(true)}catch(e){}rej(new Error('broker'))};
+const to=setTimeout(fail,7500);
+c.on('connect',()=>{if(done)return;done=true;clearTimeout(to);res(c)});
+c.on('error',fail);
 });
+for(const url of BROKERS){try{client=await connectBroker(url);break}catch(e){}}
+if(!client)return null;
+roster.set(myId,myPres);seen.set(myId,Date.now());
+client.subscribe([base+'/pres/+',base+'/ev',base+'/sig/'+myId,base+'/left'],()=>{if(!closed)sendPres()});
+client.on('message',(topic,buf)=>{
+if(closed)return;let m;try{m=JSON.parse(buf.toString())}catch(e){return}
+if(topic.startsWith(base+'/pres/')){
+const id=topic.slice((base+'/pres/').length);
+if(!id||id===myId)return;
+const prev=roster.has(id),pr=Object.assign({},roster.get(id)||{},m.p||{});
+roster.set(id,pr);seen.set(id,Date.now());
+if(!prev){sendPres();if(isHost&&S.stream)pub(base+'/ev',{from:myId,ev:'stream',data:{u:S.stream}});if(S.screen)setTimeout(()=>callScr(id),400)}
+if(pr.host){if(nfTimer){clearTimeout(nfTimer);nfTimer=null}$('#nf').classList.remove('on')}
+notifyPeers(prev?[]:[{peer:id,kind:'viewer',isMe:false,sameTab:false,presence:pr}],[]);
+}else if(topic===base+'/left'){
+const id=m.id;if(!id||id===myId||!roster.has(id))return;
+const pr=roster.get(id)||{};roster.delete(id);seen.delete(id);
+notifyPeers([],[{peer:id,kind:'viewer',isMe:false,sameTab:false,presence:pr}]);
+}else if(topic===base+'/sig/'+myId){
+if(!m||!m.data||m.from===myId)return;
+emitLocal('sig',{data:m.data,peer:m.from,isMe:false,sameTab:false});
+}else if(topic===base+'/ev'){
+if(!m||m.from===myId)return;
+emitLocal(m.ev,{data:m.data,peer:m.from,isMe:false,sameTab:false});
+}
 });
-roster.set(myId,myPres);
-if(isHost){peer.on('connection',bindHostConn)}else{connectHost()}
-peer.on('disconnected',()=>{if(!closed)try{peer.reconnect()}catch(e){}});
+hb=setInterval(()=>{if(!closed)sendPres()},4000);
+gc=setInterval(()=>{if(closed)return;const now=Date.now(),left=[];roster.forEach((pr,id)=>{if(id!==myId&&now-(seen.get(id)||0)>15000){left.push({peer:id,kind:'viewer',isMe:false,sameTab:false,presence:pr});roster.delete(id);seen.delete(id)}});if(left.length)notifyPeers([],left)},5000);
 return {
-_isPeer:true,
-presence(patch){
-myPres=Object.assign({},myPres,patch||{});roster.set(myId,myPres);
-if(isHost)relayAll({t:'pres',from:myId,p:myPres});
-else if(hostConn&&hostConn.open)try{hostConn.send({t:'pres',p:myPres})}catch(e){}
-notifyPeers([],[]);
-},
+_isWS:true,
+presence(patch){myPres=Object.assign({},myPres,patch||{});roster.set(myId,myPres);sendPres();notifyPeers([],[])},
 emit(ev,data){
-const selfMsg={data,peer:myId,isMe:true,sameTab:true};
-if(ev!=='sig')emitLocal(ev,selfMsg);
-if(isHost){
-if(ev==='sig'&&data&&data.to)sendTo(data.to,{t:'ev',from:myId,ev,data});
-else relayAll({t:'ev',from:myId,ev,data});
-}else if(hostConn&&hostConn.open){
-try{hostConn.send({t:'ev',from:myId,ev,data})}catch(e){}
-}},
+if(ev==='sig'&&data&&data.to){pub(base+'/sig/'+data.to,{from:myId,data});return}
+emitLocal(ev,{data,peer:myId,isMe:true,sameTab:true});
+pub(base+'/ev',{from:myId,ev,data});
+},
 on(ev,fn){(evs[ev]||(evs[ev]=[])).push(fn)},
-onPeers(fn){peerCbs.push(fn);if(lastSnap.length||roster.size)fn({peers:buildList(),joined:[],left:[]})},
+onPeers(fn){peerCbs.push(fn);if(roster.size)fn({peers:buildList(),joined:[],left:[]})},
 peers:buildList,
-retry(){if(!isHost){connBusy=false;if(retryTimer){clearTimeout(retryTimer);retryTimer=null}connectHost()}},
-leave(){closed=true;if(retryTimer){clearTimeout(retryTimer);retryTimer=null}try{conns.forEach(c=>c.close());hostConn&&hostConn.close();peer.destroy()}catch(e){}}
+retry(){sendPres()},
+leave(){closed=true;clearInterval(hb);clearInterval(gc);pub(base+'/left',{id:myId});try{client.end(true)}catch(e){}}
 }}
 async function enter(){show('room');$('#rc').textContent=S.code;$('#sb').hidden=!S.host;empty();lastStream='x';frame(S.stream);
 $('#rx').innerHTML=['GOAL!','SIX!','FOUR!','WICKET!','HALA MADRID!'].map(k=>`<button class="btn" data-k="${k}">${k}</button>`).join('');
@@ -289,9 +252,9 @@ const cl=window.claude;let room=null;try{room=cl&&cl.use?await cl.use('room'):nu
 if(room){g=(await room.join(S.code))||room}
 else{
 $('#chat').innerHTML='<p class="note">Connecting to live room…</p>';
-try{g=await peerRoom(S.code,S.host)}catch(e){g=null}
+try{g=await wsRoom(S.code,S.host)}catch(e){g=null}
 if(!g){$('#chat').innerHTML='<p class="note">Could not connect to the live room server. Check your internet connection or try refreshing.</p>';return}
-$('#chat').innerHTML='<p class="note">Connected! Waiting for friends to join with code <b>'+esc(S.code)+'</b>.</p>';
+$('#chat').innerHTML='<p class="note">Connected! Waiting for friends in room <b>'+esc(S.code)+'</b>.</p>';
 }
 g.on('sig',sig);g.on('chat',m=>{const d=m.data||{};const p=document.createElement('p');const b=document.createElement('b');b.textContent=clean(d.n)+': ';if(typeof d.s==='string'&&Object.hasOwn(SV,d.s)){p.append(b);const w=document.createElement('span');w.innerHTML=sk(d.s,56,'position:relative;display:inline-block;transform:rotate(-6deg)');w.setAttribute('role','img');w.setAttribute('aria-label',d.s.replace('k_','')+' sticker');p.append(w)}else p.append(b,document.createTextNode(String(d.t||'').slice(0,200)));$('#chat').append(p);$('#chat').scrollTop=1e9});
 g.on('react',m=>fx(String((m.data||{}).k||'').slice(0,14)));
@@ -300,7 +263,7 @@ g.on('stream',m=>{if(S.host)return;const u=typeof (m.data||{}).u==='string'?m.da
 g.on('scr-stop',()=>{if(!S.screen){lastStream='x';frame(S.stream)}});
 g.onPeers(c=>{const m=c.peers.find(p=>p.isMe&&p.sameTab);if(m)me=m.peer;peers(c)});
 g.presence({name:S.name,num:S.num,host:S.host,cam:S.cam&&!!S.local&&S.local.getVideoTracks().length>0,stream:S.host?S.stream:null});
-if(!S.host){if(nfTimer)clearTimeout(nfTimer);nfTimer=setTimeout(()=>{if(g&&!g.peers().some(p=>p.presence&&p.presence.host))$('#nf').classList.add('on')},15000)}}
+if(!S.host){if(nfTimer)clearTimeout(nfTimer);nfTimer=setTimeout(()=>{if(g&&!g.peers().some(p=>p.presence&&p.presence.host))$('#nf').classList.add('on')},25000)}}
 function mytile(){tiles.me||(tiles.me=mkTile('me',true));const t=tiles.me;if(S.local){const v=t.querySelector('video');if(v.srcObject!==S.local){v.srcObject=S.local;v.muted=true;v.play().catch(()=>{});spk(S.local,t)}}draw(t,S.name,S.num,S.cam&&S.local&&S.local.getVideoTracks().length>0)}
 function mkTile(id,mine){const t=document.createElement('div');t.className='tile'+(mine?' me':'');t.innerHTML='<div class="jw" aria-hidden="true" style="height:100%;display:grid;place-items:center"></div><video autoplay playsinline class="cam-off"></video><span class="nm"></span>';$('#tiles').append(t);fitTiles();return t}
 function draw(t,n,num,cam){t.querySelector('.jw').innerHTML=jersey(n,num);t.querySelector('.nm').textContent=n+(t.classList.contains('me')?' (you)':'');t.querySelector('video').classList.toggle('cam-off',!cam)}
