@@ -39,7 +39,7 @@ label{font:600 14px Barlow,sans-serif;color:var(--gt)}
 #side{display:flex;flex-direction:column;min-height:0;border-left:2px solid var(--gold);background:var(--card)}
 #tiles{display:flex;flex-direction:column;gap:6px;padding:6px;overflow:auto;max-height:50%}
 .tile{position:relative;aspect-ratio:16/9;background:#05091a;border:2px solid var(--line);flex:none;overflow:hidden;display:grid;place-items:center;border-radius:3px}.tile.talk{border-color:var(--gold);box-shadow:0 0 0 2px var(--gold),0 0 14px var(--gold)}
-.tile video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}.tile.me video{transform:scaleX(-1)}.tile svg.j{height:86%;position:relative}
+.tile video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transition:opacity .15s}.tile video.cam-off{opacity:0;pointer-events:none}.tile.me video{transform:scaleX(-1)}.tile svg.j{height:86%;position:relative}
 .tile .nm{position:absolute;left:0;bottom:0;background:#0a1a3fcc;color:#fff;font:600 12px Barlow;padding:1px 6px;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #chat{flex:1;min-height:60px;overflow:auto;padding:6px 8px;font-size:14px;border-top:2px solid var(--gold)}#chat b{color:var(--gt)}#chat p{margin:0 0 4px;word-break:break-word}
 .rx{display:flex;flex-wrap:wrap;gap:4px;padding:4px 6px}.rx .btn{font-size:12px;padding:3px 7px;box-shadow:2px 2px 0 var(--fg)}
@@ -162,23 +162,115 @@ x.fillStyle='#ffffffaa';x.font='16px sans-serif';x.fillText('Test video, not a r
 requestAnimationFrame(d)})()}
 $('#stv').onclick=()=>{S.stream='test:match';frame('test:match');g&&g.presence({stream:'test:match'})};
 function empty(){$('#em').innerHTML='<div style="position:relative">'+sk('ball',150,'position:static')+'<h2 style="color:#e5b93c;font-size:34px">Waiting for kick-off</h2><p>'+(S.host?'Paste a stream link below.':'The host hasn’t picked a stream yet.')+'</p></div>'}
+async function loadPeerJS(){if(window.Peer)return true;return new Promise(res=>{const s=document.createElement('script');s.src='https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js';s.crossOrigin='anonymous';s.onload=()=>res(!!window.Peer);s.onerror=()=>res(false);document.head.append(s)})}
+async function peerRoom(code,isHost){
+const ok=await loadPeerJS();if(!ok)return null;
+const hostId='lagrada-v1-'+code.toUpperCase()+'-host';
+const peer=new Peer(isHost?hostId:undefined,{debug:0,config:ICE});
+const evs={},peerCbs=[],roster=new Map(),conns=new Map();
+let myId='',myPres={},hostConn=null,closed=false,retryTimer=null,lastSnap=[];
+const emitLocal=(ev,m)=>{(evs[ev]||[]).forEach(fn=>{try{fn(m)}catch(e){}})};
+const buildList=()=>Array.from(roster.entries()).map(([id,pr])=>({peer:id,kind:'viewer',isMe:id===myId,sameTab:id===myId,presence:pr}));
+const notifyPeers=(joined=[],left=[])=>{const list=buildList();lastSnap=list;peerCbs.forEach(fn=>{try{fn({peers:list,joined,left})}catch(e){}})};
+const relayAll=(msg,exclude)=>{conns.forEach((c,id)=>{if(id!==exclude&&c.open)try{c.send(msg)}catch(e){}})};
+const sendTo=(id,msg)=>{const c=conns.get(id);if(c&&c.open)try{c.send(msg)}catch(e){}};
+const handleMsg=(from,m)=>{
+if(!m||!m.t)return;
+if(m.t==='pres'){
+const prev=roster.has(from),pr=Object.assign({},roster.get(from)||{},m.p||{});
+roster.set(from,pr);
+if(isHost)relayAll({t:'pres',from,p:pr},from);
+notifyPeers(prev?[]:[{peer:from,kind:'viewer',isMe:false,sameTab:false,presence:pr}],[]);
+}else if(m.t==='snap'&&!isHost){
+const oldIds=new Set(roster.keys()),newIds=new Set(Object.keys(m.r||{}));
+roster.clear();
+Object.entries(m.r||{}).forEach(([id,pr])=>roster.set(id,pr));
+const joined=[],left=[];
+newIds.forEach(id=>{if(!oldIds.has(id))joined.push({peer:id,kind:'viewer',isMe:id===myId,sameTab:id===myId,presence:roster.get(id)})});
+oldIds.forEach(id=>{if(!newIds.has(id))left.push({peer:id,kind:'viewer',isMe:false,sameTab:false,presence:{}})});
+notifyPeers(joined,left);
+}else if(m.t==='left'&&!isHost){
+const pr=roster.get(m.id)||{};roster.delete(m.id);
+notifyPeers([],[{peer:m.id,kind:'viewer',isMe:false,sameTab:false,presence:pr}]);
+}else if(m.t==='ev'){
+if(isHost){
+if(m.ev==='sig'&&m.data&&m.data.to){
+if(m.data.to===myId)emitLocal('sig',{data:m.data,peer:from,isMe:false,sameTab:false});
+else sendTo(m.data.to,{t:'ev',from,ev:'sig',data:m.data});
+}else{
+relayAll({t:'ev',from,ev:m.ev,data:m.data},from);
+emitLocal(m.ev,{data:m.data,peer:from,isMe:false,sameTab:false});
+}
+}else{
+emitLocal(m.ev,{data:m.data,peer:m.from||from,isMe:(m.from||from)===myId,sameTab:(m.from||from)===myId});
+}}};
+const bindHostConn=c=>{
+conns.set(c.peer,c);
+c.on('open',()=>{if(closed)return;try{c.send({t:'snap',r:Object.fromEntries(roster)})}catch(e){}});
+c.on('data',d=>handleMsg(c.peer,d));
+c.on('close',()=>{conns.delete(c.peer);const pr=roster.get(c.peer);roster.delete(c.peer);relayAll({t:'left',id:c.peer});notifyPeers([],[{peer:c.peer,kind:'viewer',isMe:false,sameTab:false,presence:pr||{}}])});
+c.on('error',()=>{});
+};
+const connectHost=()=>{
+if(closed||isHost)return;
+const c=peer.connect(hostId,{reliable:true});hostConn=c;
+c.on('open',()=>{if(closed)return;clearInterval(retryTimer);retryTimer=null;$('#nf').classList.remove('on');try{c.send({t:'pres',p:myPres})}catch(e){}});
+c.on('data',d=>handleMsg(hostId,d));
+c.on('close',()=>{if(!closed&&!retryTimer)retryTimer=setInterval(connectHost,2500)});
+c.on('error',()=>{});
+};
+await new Promise((res,rej)=>{
+const to=setTimeout(()=>rej(new Error('timeout')),10000);
+peer.on('open',id=>{clearTimeout(to);myId=id;res()});
+peer.on('error',err=>{clearTimeout(to);if(isHost)rej(err)});
+});
+roster.set(myId,myPres);
+if(isHost){peer.on('connection',bindHostConn)}else{connectHost();retryTimer=setInterval(connectHost,2500)}
+peer.on('disconnected',()=>{if(!closed)try{peer.reconnect()}catch(e){}});
+return {
+_isPeer:true,
+presence(patch){
+myPres=Object.assign({},myPres,patch||{});roster.set(myId,myPres);
+if(isHost)relayAll({t:'pres',from:myId,p:myPres});
+else if(hostConn&&hostConn.open)try{hostConn.send({t:'pres',p:myPres})}catch(e){}
+notifyPeers([],[]);
+},
+emit(ev,data){
+const selfMsg={data,peer:myId,isMe:true,sameTab:true};
+if(ev!=='sig')emitLocal(ev,selfMsg);
+if(isHost){
+if(ev==='sig'&&data&&data.to)sendTo(data.to,{t:'ev',from:myId,ev,data});
+else relayAll({t:'ev',from:myId,ev,data});
+}else if(hostConn&&hostConn.open){
+try{hostConn.send({t:'ev',from:myId,ev,data})}catch(e){}
+}},
+on(ev,fn){(evs[ev]||(evs[ev]=[])).push(fn)},
+onPeers(fn){peerCbs.push(fn);if(lastSnap.length||roster.size)fn({peers:buildList(),joined:[],left:[]})},
+peers:buildList,
+leave(){closed=true;clearInterval(retryTimer);try{conns.forEach(c=>c.close());hostConn&&hostConn.close();peer.destroy()}catch(e){}}
+}}
 async function enter(){show('room');$('#rc').textContent=S.code;$('#sb').hidden=!S.host;empty();lastStream='x';frame(S.stream);
 $('#rx').innerHTML=['GOAL!','SIX!','FOUR!','WICKET!','HALA MADRID!'].map(k=>`<button class="btn" data-k="${k}">${k}</button>`).join('');
 mytile();
 $('#sp').innerHTML=Object.keys(SV).map(k=>`<button class="sbtn" data-s="${k}" title="Send sticker" aria-label="Send ${k.replace('k_','')} sticker">${sk(k,34,'position:static;filter:none')}</button>`).join('');
 const cl=window.claude;let room=null;try{room=cl&&cl.use?await cl.use('room'):null}catch(e){}
-if(!room){$('#chat').innerHTML='<p class="note">Live room unavailable here. Open this page while signed in to claude.ai (friends need an invite) to chat and see each other. The stream still plays.</p>';return}
-g=(await room.join(S.code))||room;
-g.presence({name:S.name,num:S.num,host:S.host,cam:S.cam&&!!S.local&&S.local.getVideoTracks().length>0,stream:S.host?S.stream:null});
+if(room){g=(await room.join(S.code))||room}
+else{
+$('#chat').innerHTML='<p class="note">Connecting to live room…</p>';
+try{g=await peerRoom(S.code,S.host)}catch(e){g=null}
+if(!g){$('#chat').innerHTML='<p class="note">Could not connect to the live room server. Check your internet connection or try refreshing.</p>';return}
+$('#chat').innerHTML='<p class="note">Connected! Waiting for friends to join with code <b>'+esc(S.code)+'</b>.</p>';
+}
 g.on('sig',sig);g.on('chat',m=>{const d=m.data||{};const p=document.createElement('p');const b=document.createElement('b');b.textContent=clean(d.n)+': ';if(typeof d.s==='string'&&Object.hasOwn(SV,d.s)){p.append(b);const w=document.createElement('span');w.innerHTML=sk(d.s,56,'position:relative;display:inline-block;transform:rotate(-6deg)');w.setAttribute('role','img');w.setAttribute('aria-label',d.s.replace('k_','')+' sticker');p.append(w)}else p.append(b,document.createTextNode(String(d.t||'').slice(0,200)));$('#chat').append(p);$('#chat').scrollTop=1e9});
 g.on('react',m=>fx(String((m.data||{}).k||'').slice(0,14)));
 g.on('sync',m=>{const v=$('#frame video');const d=m.data||{};if(!v||S.host||m.isMe)return;if(Math.abs(v.currentTime-d.t)>2)v.currentTime=d.t;d.p?v.play().catch(()=>{}):v.pause()});
 g.onPeers(c=>{const m=c.peers.find(p=>p.isMe&&p.sameTab);if(m)me=m.peer;peers(c)});
-if(!S.host)setTimeout(()=>{if(!g.peers().some(p=>p.presence&&p.presence.host))$('#nf').classList.add('on')},4000)}
-function mytile(){tiles.me||(tiles.me=mkTile('me',true));const t=tiles.me;if(S.local){const v=t.querySelector('video');v.srcObject=S.local;v.muted=true;spk(S.local,t)}draw(t,S.name,S.num,S.cam&&S.local&&S.local.getVideoTracks().length>0)}
-function mkTile(id,mine){const t=document.createElement('div');t.className='tile'+(mine?' me':'');t.innerHTML='<div class="jw" aria-hidden="true" style="height:100%;display:grid;place-items:center"></div><video autoplay playsinline hidden></video><span class="nm"></span>';$('#tiles').append(t);return t}
-function draw(t,n,num,cam){t.querySelector('.jw').innerHTML=jersey(n,num);t.querySelector('.nm').textContent=n+(t.classList.contains('me')?' (you)':'');t.querySelector('video').hidden=!cam}
-function spk(s,el){try{if(!s.getAudioTracks().length)return;const c=new AudioContext(),a=c.createAnalyser(),d=new Uint8Array(a.fftSize);c.createMediaStreamSource(s).connect(a);setInterval(()=>{a.getByteTimeDomainData(d);let m=0;for(const v of d)m=Math.max(m,Math.abs(v-128));el.classList.toggle('talk',m>14)},200)}catch(e){}}
+g.presence({name:S.name,num:S.num,host:S.host,cam:S.cam&&!!S.local&&S.local.getVideoTracks().length>0,stream:S.host?S.stream:null});
+if(!S.host)setTimeout(()=>{if(g&&!g.peers().some(p=>p.presence&&p.presence.host))$('#nf').classList.add('on')},12000)}
+function mytile(){tiles.me||(tiles.me=mkTile('me',true));const t=tiles.me;if(S.local){const v=t.querySelector('video');if(v.srcObject!==S.local){v.srcObject=S.local;v.muted=true;v.play().catch(()=>{});spk(S.local,t)}}draw(t,S.name,S.num,S.cam&&S.local&&S.local.getVideoTracks().length>0)}
+function mkTile(id,mine){const t=document.createElement('div');t.className='tile'+(mine?' me':'');t.innerHTML='<div class="jw" aria-hidden="true" style="height:100%;display:grid;place-items:center"></div><video autoplay playsinline class="cam-off"></video><span class="nm"></span>';$('#tiles').append(t);return t}
+function draw(t,n,num,cam){t.querySelector('.jw').innerHTML=jersey(n,num);t.querySelector('.nm').textContent=n+(t.classList.contains('me')?' (you)':'');t.querySelector('video').classList.toggle('cam-off',!cam)}
+function spk(s,el){try{if(!s.getAudioTracks().length||el._spk)return;el._spk=true;const c=new AudioContext(),a=c.createAnalyser(),d=new Uint8Array(a.fftSize);c.createMediaStreamSource(s).connect(a);const iv=setInterval(()=>{if(!el.isConnected){clearInterval(iv);c.close().catch(()=>{});return}a.getByteTimeDomainData(d);let m=0;for(const v of d)m=Math.max(m,Math.abs(v-128));el.classList.toggle('talk',m>14)},200)}catch(e){}}
 function peers(c){const all=c.peers.filter(p=>p.kind==='viewer'&&p.presence&&p.presence.name);const others=all.filter(p=>!p.sameTab).sort((a,b)=>a.peer<b.peer?-1:1);
 $('#cnt').textContent=all.length+' in the stadium';const seen={};
 others.forEach(p=>{let t=tiles[p.peer];if(!t){t=tiles[p.peer]=mkTile(p.peer);if(streams[p.peer])att(p.peer)}const n=clean(p.presence.name)||'Fan';seen[n]=(seen[n]||0)+1;draw(t,seen[n]>1?n+' ('+seen[n]+')':n,Number(p.presence.num)||0,!!p.presence.cam);
@@ -186,16 +278,26 @@ if(me&&me>p.peer&&!pcs[p.peer])call(p.peer)});
 c.joined.forEach(p=>!p.isMe&&p.presence&&p.presence.name&&toast(clean(p.presence.name)+' joined'));
 c.left.forEach(p=>{if(tiles[p.peer]){tiles[p.peer].remove();delete tiles[p.peer]}if(pcs[p.peer]){pcs[p.peer].close();delete pcs[p.peer]}delete streams[p.peer];toast('Someone left')});
 if(!S.host){const h=all.find(p=>p.presence.host&&p.presence.stream);frame(h?h.presence.stream:'')}}
-function att(id){const t=tiles[id];if(!t||!streams[id])return;const v=t.querySelector('video');if(v.srcObject!==streams[id]){v.srcObject=streams[id];spk(streams[id],t)}}
+function att(id){const t=tiles[id];if(!t||!streams[id])return;const v=t.querySelector('video');if(v.srcObject!==streams[id]){v.srcObject=streams[id];v.muted=false;v.play().catch(()=>{toast('Tap anywhere to enable friends’ audio')});spk(streams[id],t)}else if(v.paused){v.play().catch(()=>{})}}
 /* webrtc */
-const ICE={iceServers:[{urls:'stun:stun.l.google.com:19302'}]};
+const ICE={iceServers:[{urls:'stun:stun.l.google.com:19302'},{urls:'stun:stun1.l.google.com:19302'},{urls:'stun:stun2.l.google.com:19302'},{urls:'stun:stun.cloudflare.com:3478'}]};
 function send(to,k,v){const s=JSON.stringify(v),id=Math.random().toString(36).slice(2,8),n=Math.ceil(s.length/3000);for(let i=0;i<n;i++)g.emit('sig',{to,id,i,n,k,s:s.slice(i*3000,i*3000+3000)})}
 function sig(m){const d=m.data;if(!d||d.to!==me||m.sameTab)return;const b=bufs[d.id]||(bufs[d.id]={a:[],c:0});if(b.a[d.i]===undefined){b.a[d.i]=d.s;b.c++}if(b.c<d.n)return;delete bufs[d.id];try{hand(m.peer,d.k,JSON.parse(b.a.join('')))}catch(e){}}
 function conn(id){if(pcs[id])return pcs[id];const pc=new RTCPeerConnection(ICE);pcs[id]=pc;pc.q=[];
-if(S.local)S.local.getTracks().forEach(t=>pc.addTrack(t,S.local));else{pc.addTransceiver('audio',{direction:'recvonly'});pc.addTransceiver('video',{direction:'recvonly'})}
-pc.onicecandidate=e=>e.candidate&&send(id,'ice',e.candidate);pc.ontrack=e=>{streams[id]=e.streams[0];att(id)};return pc}
-async function hand(from,k,v){const pc=conn(from);try{if(k==='offer'){await pc.setRemoteDescription(v);pc.q.forEach(c=>pc.addIceCandidate(c));pc.q=[];await pc.setLocalDescription(await pc.createAnswer());send(from,'answer',pc.localDescription)}
-else if(k==='answer'){await pc.setRemoteDescription(v);pc.q.forEach(c=>pc.addIceCandidate(c));pc.q=[]}
+const hasA=!!(S.local&&S.local.getAudioTracks().length),hasV=!!(S.local&&S.local.getVideoTracks().length);
+if(S.local)S.local.getTracks().forEach(t=>pc.addTrack(t,S.local));
+if(!hasA)pc.addTransceiver('audio',{direction:'recvonly'});
+if(!hasV)pc.addTransceiver('video',{direction:'recvonly'});
+pc.onicecandidate=e=>e.candidate&&send(id,'ice',e.candidate);
+pc.ontrack=e=>{
+const st=streams[id]||(e.streams&&e.streams[0]?e.streams[0]:new MediaStream());
+if(!st.getTracks().includes(e.track))st.addTrack(e.track);
+streams[id]=st;att(id);
+};
+pc.onconnectionstatechange=()=>{if(pc.connectionState==='failed'){pc.close();delete pcs[id];if(me&&me>id)setTimeout(()=>call(id),1500)}};
+return pc}
+async function hand(from,k,v){const pc=conn(from);try{if(k==='offer'){await pc.setRemoteDescription(v);for(const c of pc.q){try{await pc.addIceCandidate(c)}catch(e){}}pc.q=[];await pc.setLocalDescription(await pc.createAnswer());send(from,'answer',pc.localDescription)}
+else if(k==='answer'){if(pc.signalingState==='have-local-offer'){await pc.setRemoteDescription(v);for(const c of pc.q){try{await pc.addIceCandidate(c)}catch(e){}}pc.q=[]}}
 else if(k==='ice'){pc.remoteDescription?await pc.addIceCandidate(v):pc.q.push(v)}}catch(e){}}
 async function call(id){const pc=conn(id);try{await pc.setLocalDescription(await pc.createOffer());send(id,'offer',pc.localDescription)}catch(e){}}
 /* controls */
@@ -212,6 +314,7 @@ $('#sp').onclick=e=>{const b=e.target.closest('[data-s]');if(b&&g)g.emit('chat',
 $('#rx').onclick=e=>{const k=e.target.dataset.k;if(!k)return;g?g.emit('react',{k}):fx(k)};
 function fx(k){if(!k)return;const f=$('#fx'),b=document.createElement('b');b.textContent=k;f.append(b);setTimeout(()=>b.remove(),1900);const cs=['#e5b93c','#fff','#1747a6'];for(let i=0;i<30;i++){const c=document.createElement('i');c.style.left=Math.random()*100+'%';c.style.background=cs[i%3];c.style.animationDelay=Math.random()*.6+'s';f.append(c);setTimeout(()=>c.remove(),3400)}}
 document.addEventListener('keydown',e=>{if(!$('#room').classList.contains('on')||/INPUT/.test(e.target.tagName)||e.ctrlKey||e.metaKey)return;({m:'#bm',v:'#bc',f:'#bf',t:'#bt'})[e.key.toLowerCase()]&&$(({m:'#bm',v:'#bc',f:'#bf',t:'#bt'})[e.key.toLowerCase()]).click()});
-function leave(){Object.values(pcs).forEach(p=>p.close());for(const k in pcs)delete pcs[k];for(const k in tiles){tiles[k].remove();delete tiles[k]}if(g&&g.leave)try{g.leave()}catch(e){}g=null;me='';fi=0;lastStream='';$('#nf').classList.remove('on');$('#chat').innerHTML='';$('#room').classList.remove('th')}
+function leave(){Object.values(pcs).forEach(p=>p.close());for(const k in pcs)delete pcs[k];for(const k in streams)delete streams[k];for(const k in tiles){tiles[k].remove();delete tiles[k]}if(g&&g.leave)try{g.leave()}catch(e){}g=null;me='';fi=0;lastStream='';$('#nf').classList.remove('on');$('#chat').innerHTML='';$('#room').classList.remove('th')}
+document.addEventListener('click',()=>{document.querySelectorAll('.tile:not(.me) video').forEach(v=>{if(v.srcObject&&v.paused)v.play().catch(()=>{})})});
 const h=location.hash.slice(1).toUpperCase();if(/^[A-HJKMNP-Z2-9]{6}$/.test(h)){$('#jc').value=h;S.code=h;S.host=false;lobby()}
 </script></body></html>
