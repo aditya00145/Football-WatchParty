@@ -42,6 +42,7 @@ body.in-room{overflow:hidden;position:fixed;inset:0;width:100%}
 .tile{position:relative;width:100%;height:100%;min-height:0;min-width:0;background:#05091a;border:2px solid var(--line);overflow:hidden;display:grid;place-items:center;border-radius:4px}.tile.talk{border-color:var(--gold);box-shadow:0 0 0 2px var(--gold),0 0 14px var(--gold)}
 .tile video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transition:opacity .15s}.tile video.cam-off{opacity:0;pointer-events:none}.tile.me video{transform:scaleX(-1)}.tile svg.j{height:82%;max-height:100%;width:auto;max-width:90%;position:relative}
 .tile .nm{position:absolute;left:0;bottom:0;background:#0a1a3fd9;color:#fff;font:600 11px Barlow;padding:1px 5px;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tile .st{position:absolute;right:4px;top:4px;width:9px;height:9px;border-radius:50%;background:#f1c40f;border:1.5px solid #0a1a3f;box-shadow:0 0 4px #0008}.tile .st.ok{background:#2ecc71}.tile .st.bad{background:#e74c3c}
 #chat{flex:1;min-height:36px;overflow:auto;padding:4px 6px;font-size:13px;border-top:2px solid var(--gold)}#chat b{color:var(--gt)}#chat p{margin:0 0 3px;word-break:break-word}
 .rx{display:flex;flex-wrap:wrap;gap:3px;padding:3px 5px;flex:none}.rx .btn{font-size:11px;padding:2px 6px;box-shadow:1px 1px 0 var(--fg)}
 #sp{flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;padding:2px 5px}#sp::-webkit-scrollbar{display:none}#sp .sbtn{flex:none}
@@ -100,10 +101,11 @@ h1,h2{text-wrap:balance}button,input{touch-action:manipulation}button{-webkit-ta
 
 <section class="view" id="room">
 <div class="top"><span class="an">La Grada</span><button class="pill" id="rc" title="Copy invite link"></button><button class="btn sm" id="inv">Invite</button><span class="note" id="cnt"></span><span class="sp"></span>
-<button class="btn sm" id="bm">Mic</button><button class="btn sm" id="bc">Cam</button><button class="btn sm" id="bs">Share screen</button><button class="btn sm ghost" id="bt">Theater</button><button class="btn sm ghost" id="bf">Fullscreen</button><button class="btn sm ghost" id="bd">Add test friend</button><button class="btn sm ghost" id="bth">Theme</button><button class="btn sm ghost" id="bl">Leave</button></div>
+<button class="btn sm" id="bm">Mic</button><button class="btn sm" id="bc">Cam</button><button class="btn sm" id="bs">Share screen</button><button class="btn sm ghost" id="bturn" title="Configure TURN relay for strict firewalls">Relay</button><button class="btn sm ghost" id="bt">Theater</button><button class="btn sm ghost" id="bf">Fullscreen</button><button class="btn sm ghost" id="bd">Add test friend</button><button class="btn sm ghost" id="bth">Theme</button><button class="btn sm ghost" id="bl">Leave</button></div>
 <div class="grid"><div id="stage"><div id="frame"><div class="empty" id="em"></div></div><div class="sbar" id="sb" hidden><input id="si" name="stream-url" type="url" inputmode="url" autocomplete="off" spellcheck="false" aria-label="New stream link" placeholder="Paste a new stream link…"><button class="btn sm" id="ss">Set</button><button class="btn sm ghost" id="stv">Play test video</button></div></div>
 <div id="side"><div id="tiles"></div><div class="rx" id="rx"></div><div class="rx" id="sp"></div><div id="chat" role="log" aria-live="polite"></div><input id="msg" name="message" autocomplete="off" aria-label="Chat message" maxlength="200" placeholder="Say something…"></div></div>
-<div class="ov" id="nf"><div><h2>No match on this code</h2><p id="nft">Make sure the host clicked “Enter the stadium” and the code matches.</p><div class="row" style="justify-content:center;margin-top:12px"><button class="btn" id="nr">Retry</button><button class="btn ghost" id="nb">Back home</button></div></div></div></section>
+<div class="ov" id="nf"><div><h2>No match on this code</h2><p id="nft">Make sure the host clicked “Enter the stadium” and the code matches.</p><div class="row" style="justify-content:center;margin-top:12px"><button class="btn" id="nr">Retry</button><button class="btn ghost" id="nb">Back home</button></div></div></div>
+<div class="ov" id="tov"><div class="ticket" style="max-width:420px;width:100%;text-align:left"><h2 style="margin-bottom:6px">Firewall Relay (TURN)</h2><p class="note" style="margin:0 0 10px">If a friend’s tile dot stays red on mobile data or strict Wi-Fi, add a TURN server (e.g. from Metered or Cloudflare) to relay video/audio.</p><label for="tu">TURN URL</label><input id="tu" placeholder="turns:global.relay.metered.ca:443" autocomplete="off" spellcheck="false"><label for="tuser">Username</label><input id="tuser" placeholder="TURN username" autocomplete="off" spellcheck="false"><label for="tpw">Credential / Password</label><input id="tpw" type="password" placeholder="TURN password" autocomplete="off" spellcheck="false"><div class="row"><button class="btn sm" id="tsave">Save &amp; reconnect</button><button class="btn ghost sm" id="tclr">Clear</button><button class="btn ghost sm" id="tcls">Close</button></div></div></div></section>
 <div class="fx" id="fx"></div>
 
 <script>
@@ -265,7 +267,8 @@ g.onPeers(c=>{const m=c.peers.find(p=>p.isMe&&p.sameTab);if(m)me=m.peer;peers(c)
 g.presence({name:S.name,num:S.num,host:S.host,cam:S.cam&&!!S.local&&S.local.getVideoTracks().length>0,stream:S.host?S.stream:null});
 if(!S.host){if(nfTimer)clearTimeout(nfTimer);nfTimer=setTimeout(()=>{if(g&&!g.peers().some(p=>p.presence&&p.presence.host))$('#nf').classList.add('on')},25000)}}
 function mytile(){tiles.me||(tiles.me=mkTile('me',true));const t=tiles.me;if(S.local){const v=t.querySelector('video');if(v.srcObject!==S.local){v.srcObject=S.local;v.muted=true;v.play().catch(()=>{});spk(S.local,t)}}draw(t,S.name,S.num,S.cam&&S.local&&S.local.getVideoTracks().length>0)}
-function mkTile(id,mine){const t=document.createElement('div');t.className='tile'+(mine?' me':'');t.innerHTML='<div class="jw" aria-hidden="true" style="height:100%;display:grid;place-items:center"></div><video autoplay playsinline class="cam-off"></video><span class="nm"></span>';$('#tiles').append(t);fitTiles();return t}
+function mkTile(id,mine){const t=document.createElement('div');t.className='tile'+(mine?' me':'');t.innerHTML='<div class="jw" aria-hidden="true" style="height:100%;display:grid;place-items:center"></div><video autoplay playsinline class="cam-off"></video><span class="nm"></span>'+(mine?'':'<span class="st" title="Connecting…"></span>');$('#tiles').append(t);fitTiles();return t}
+function setSt(id,s){const t=tiles[id],el=t&&t.querySelector('.st');if(!el)return;el.classList.toggle('ok',s==='connected');el.classList.toggle('bad',s==='failed'||s==='disconnected');el.title=s==='connected'?'Connected':s==='failed'?'Blocked by firewall/NAT — click Relay to add TURN':s==='disconnected'?'Reconnecting…':'Connecting…'}
 function draw(t,n,num,cam){t.querySelector('.jw').innerHTML=jersey(n,num);t.querySelector('.nm').textContent=n+(t.classList.contains('me')?' (you)':'');t.querySelector('video').classList.toggle('cam-off',!cam)}
 function spk(s,el){try{if(!s.getAudioTracks().length||el._spk)return;el._spk=true;const c=new AudioContext(),a=c.createAnalyser(),d=new Uint8Array(a.fftSize);c.createMediaStreamSource(s).connect(a);const iv=setInterval(()=>{if(!el.isConnected){clearInterval(iv);c.close().catch(()=>{});return}a.getByteTimeDomainData(d);let m=0;for(const v of d)m=Math.max(m,Math.abs(v-128));el.classList.toggle('talk',m>14)},200)}catch(e){}}
 function peers(c){const all=c.peers.filter(p=>p.kind==='viewer'&&p.presence&&p.presence.name);const others=all.filter(p=>!p.sameTab).sort((a,b)=>a.peer<b.peer?-1:1);
@@ -279,11 +282,16 @@ c.left.forEach(p=>{if(tiles[p.peer]){tiles[p.peer].remove();delete tiles[p.peer]
 if(!S.host){const h=all.find(p=>p.presence.host&&p.presence.stream);if(h){S.stream=h.presence.stream;frame(h.presence.stream)}else if(!S.stream){frame('')}}}
 function att(id){const t=tiles[id];if(!t||!streams[id])return;const v=t.querySelector('video');if(v.srcObject!==streams[id]){v.srcObject=streams[id];v.muted=false;v.play().catch(()=>{toast('Tap anywhere to enable friends’ audio')});spk(streams[id],t)}else if(v.paused){v.play().catch(()=>{})}}
 /* webrtc */
-const ICE={iceServers:[{urls:'stun:stun.l.google.com:19302'},{urls:'stun:stun1.l.google.com:19302'},{urls:'stun:stun2.l.google.com:19302'},{urls:'stun:stun.cloudflare.com:3478'}]};
+function getICE(){
+const servers=[{urls:'stun:stun.l.google.com:19302'},{urls:'stun:stun1.l.google.com:19302'},{urls:'stun:stun2.l.google.com:19302'},{urls:'stun:stun.cloudflare.com:3478'}];
+try{const raw=localStorage.getItem('lg_turn');if(raw){const t=JSON.parse(raw);if(t&&t.urls)servers.push({urls:t.urls,username:t.username||undefined,credential:t.credential||undefined})}}catch(e){}
+return {iceServers:servers,iceTransportPolicy:'all'};
+}
+const ICE=getICE();
 function send(to,k,v){const s=JSON.stringify(v),id=Math.random().toString(36).slice(2,8),n=Math.ceil(s.length/3000);for(let i=0;i<n;i++)g.emit('sig',{to,id,i,n,k,s:s.slice(i*3000,i*3000+3000)})}
 function sig(m){const d=m.data;if(!d||d.to!==me||m.sameTab)return;const b=bufs[d.id]||(bufs[d.id]={a:[],c:0});if(b.a[d.i]===undefined){b.a[d.i]=d.s;b.c++}if(b.c<d.n)return;delete bufs[d.id];try{const v=JSON.parse(b.a.join(''));if(d.k.startsWith('scr-'))handScr(m.peer,d.k,v);else hand(m.peer,d.k,v)}catch(e){}}
 function showScr(st,muted){if(hlsInst){try{hlsInst.destroy()}catch(e){}hlsInst=null}lastStream='screen:live';const f=$('#frame');f.innerHTML='';const v=document.createElement('video');v.autoplay=true;v.playsInline=true;v.controls=true;v.muted=!!muted;v.style.objectFit='contain';v.srcObject=st;f.append(v);v.play().catch(()=>{toast('Tap anywhere to play shared screen')})}
-function connScr(id){if(spcs[id])return spcs[id];const pc=new RTCPeerConnection(ICE);spcs[id]=pc;pc.q=[];
+function connScr(id){if(spcs[id])return spcs[id];const pc=new RTCPeerConnection(getICE());spcs[id]=pc;pc.q=[];
 if(S.screen)S.screen.getTracks().forEach(t=>pc.addTrack(t,S.screen));
 pc.onicecandidate=e=>e.candidate&&send(id,'scr-ice',e.candidate);
 pc.ontrack=e=>{const st=e.streams&&e.streams[0]?e.streams[0]:new MediaStream([e.track]);showScr(st,false)};
@@ -298,7 +306,7 @@ async function toggleScr(){if(S.screen){stopScr();return}if(!navigator.mediaDevi
 let st;try{st=await navigator.mediaDevices.getDisplayMedia({video:true,audio:true})}catch(e){try{st=await navigator.mediaDevices.getDisplayMedia({video:true})}catch(e2){return}}
 S.screen=st;st.getVideoTracks()[0].onended=stopScr;$('#bs').textContent='Stop sharing';$('#bs').classList.add('off');showScr(st,true);
 if(g)g.peers().filter(p=>!p.sameTab&&p.presence&&p.presence.name).forEach(p=>callScr(p.peer))}
-function conn(id){if(pcs[id])return pcs[id];const pc=new RTCPeerConnection(ICE);pcs[id]=pc;pc.q=[];
+function conn(id){if(pcs[id])return pcs[id];const pc=new RTCPeerConnection(getICE());pcs[id]=pc;pc.q=[];
 const hasA=!!(S.local&&S.local.getAudioTracks().length),hasV=!!(S.local&&S.local.getVideoTracks().length);
 if(S.local)S.local.getTracks().forEach(t=>pc.addTrack(t,S.local));
 if(!hasA)pc.addTransceiver('audio',{direction:'recvonly'});
@@ -309,7 +317,11 @@ const st=streams[id]||(e.streams&&e.streams[0]?e.streams[0]:new MediaStream());
 if(!st.getTracks().includes(e.track))st.addTrack(e.track);
 streams[id]=st;att(id);
 };
-pc.onconnectionstatechange=()=>{if(pc.connectionState==='failed'){pc.close();delete pcs[id];if(me&&me>id)setTimeout(()=>call(id),1500)}};
+pc.onconnectionstatechange=()=>{
+const st=pc.connectionState;setSt(id,st);
+if(st==='disconnected'&&pc.restartIce){setTimeout(()=>{if(pcs[id]===pc&&pc.connectionState==='disconnected')try{pc.restartIce()}catch(e){}},2000)}
+if(st==='failed'){pc.close();delete pcs[id];if(me&&me>id)setTimeout(()=>call(id),1500)}
+};
 return pc}
 async function hand(from,k,v){const pc=conn(from);try{if(k==='offer'){await pc.setRemoteDescription(v);for(const c of pc.q){try{await pc.addIceCandidate(c)}catch(e){}}pc.q=[];await pc.setLocalDescription(await pc.createAnswer());send(from,'answer',pc.localDescription)}
 else if(k==='answer'){if(pc.signalingState==='have-local-offer'){await pc.setRemoteDescription(v);for(const c of pc.q){try{await pc.addIceCandidate(c)}catch(e){}}pc.q=[]}}
@@ -318,6 +330,11 @@ async function call(id){const pc=conn(id);try{await pc.setLocalDescription(await
 /* controls */
 function pres(){g&&g.presence({cam:S.cam&&!!S.local&&S.local.getVideoTracks().length>0})}
 $('#bm').onclick=()=>{tr('mic',$('#bm'),!S.mic)};$('#bc').onclick=()=>{tr('cam',$('#bc'),!S.cam);pres();mytile()};$('#bs').onclick=toggleScr;
+$('#bturn').onclick=()=>{try{const t=JSON.parse(localStorage.getItem('lg_turn')||'{}');$('#tu').value=t.urls||'';$('#tuser').value=t.username||'';$('#tpw').value=t.credential||''}catch(e){}$('#tov').classList.add('on')};
+$('#tcls').onclick=()=>$('#tov').classList.remove('on');
+function reconnAll(){Object.values(pcs).forEach(p=>p.close());for(const k in pcs)delete pcs[k];Object.values(spcs).forEach(p=>p.close());for(const k in spcs)delete spcs[k];if(g)g.peers().filter(p=>!p.sameTab&&p.presence&&p.presence.name).forEach(p=>{if(me&&me>p.peer)call(p.peer);if(S.screen)callScr(p.peer)})}
+$('#tsave').onclick=()=>{const urls=$('#tu').value.trim();if(!urls)return toast('Enter a TURN URL (e.g. turns:...)');localStorage.setItem('lg_turn',JSON.stringify({urls,username:$('#tuser').value.trim(),credential:$('#tpw').value}));$('#tov').classList.remove('on');toast('Relay saved — reconnecting');reconnAll()};
+$('#tclr').onclick=()=>{localStorage.removeItem('lg_turn');$('#tu').value=$('#tuser').value=$('#tpw').value='';$('#tov').classList.remove('on');toast('Relay cleared');reconnAll()};
 $('#nr').onclick=()=>{if(g&&g.retry){$('#nf').classList.remove('on');g.retry();if(nfTimer)clearTimeout(nfTimer);nfTimer=setTimeout(()=>{if(g&&!g.peers().some(p=>p.presence&&p.presence.host))$('#nf').classList.add('on')},15000)}else{leave();enter()}};
 $('#bt').onclick=()=>$('#room').classList.toggle('th');$('#bf').onclick=()=>{const s=$('#stage');document.fullscreenElement?document.exitFullscreen():s.requestFullscreen&&s.requestFullscreen()};
 $('#bth').onclick=()=>{const r=document.documentElement,l=getComputedStyle(r).getPropertyValue('--bg').trim()==='#f6f1e7';r.dataset.theme=l?'dark':'light'};
